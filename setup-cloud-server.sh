@@ -89,17 +89,37 @@ systemctl reload nginx || nginx -s reload
 echo "Nginx 重载成功，测试本机目录访问："
 curl -fsSI http://127.0.0.1/zyAaronZhang/ | head -n 5
 
-echo "==> [3/4] 生成 GitHub Actions 专用 SSH 部署密钥（CLOUD_SSH_KEY）"
+echo "==> [3/4] 配置 GitHub Actions 专用 SSH 部署公钥（CLOUD_SSH_KEY）"
 mkdir -p /root/.ssh
 chmod 700 /root/.ssh
-KEY_PATH="/root/.ssh/zyaaronzhang_deploy_ed25519"
-if [ ! -f "${KEY_PATH}" ]; then
-  ssh-keygen -t ed25519 -N "" -C "zyaaronzhang-github-actions" -f "${KEY_PATH}" >/dev/null
-fi
 touch /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys
-PUB_KEY="$(cat "${KEY_PATH}.pub")"
-grep -qxF "${PUB_KEY}" /root/.ssh/authorized_keys || echo "${PUB_KEY}" >> /root/.ssh/authorized_keys
+
+KEY_PATH="/root/.ssh/zyaaronzhang_deploy_ed25519"
+if [ -n "${DEPLOY_PUBKEY:-}" ]; then
+  PUB_KEY="${DEPLOY_PUBKEY}"
+  grep -qxF "${PUB_KEY}" /root/.ssh/authorized_keys || echo "${PUB_KEY}" >> /root/.ssh/authorized_keys
+  # 若服务器用 ubuntu / lighthouse 用户登录，也一并写入其 authorized_keys 并放通 /zyAaronZhang 目录写权限
+  for u in ubuntu lighthouse; do
+    if id "$u" >/dev/null 2>&1; then
+      uhome="$(eval echo ~"$u")"
+      mkdir -p "${uhome}/.ssh"
+      chmod 700 "${uhome}/.ssh"
+      touch "${uhome}/.ssh/authorized_keys"
+      chmod 600 "${uhome}/.ssh/authorized_keys"
+      grep -qxF "${PUB_KEY}" "${uhome}/.ssh/authorized_keys" || echo "${PUB_KEY}" >> "${uhome}/.ssh/authorized_keys"
+      chown -R "$u:$u" "${uhome}/.ssh"
+    fi
+  done
+  echo "已写入外部传入的 GitHub Actions 部署公钥（无需打印私钥）。"
+  echo "SSH_INFO: $(sshd -T 2>/dev/null | grep -iE '^(permitrootlogin|pubkeyauthentication|port) ' | tr '\n' ' ' || true)"
+else
+  if [ ! -f "${KEY_PATH}" ]; then
+    ssh-keygen -t ed25519 -N "" -C "zyaaronzhang-github-actions" -f "${KEY_PATH}" >/dev/null
+  fi
+  PUB_KEY="$(cat "${KEY_PATH}.pub")"
+  grep -qxF "${PUB_KEY}" /root/.ssh/authorized_keys || echo "${PUB_KEY}" >> /root/.ssh/authorized_keys
+fi
 
 echo "==> [4/4] 安装同步工具 /usr/local/bin/sync-zyaaronzhang 并立即拉取最新版本"
 cat > /usr/local/bin/sync-zyaaronzhang <<'SYNC_EOF'
@@ -172,11 +192,13 @@ echo " 配置完成！公网更新地址已生效："
 echo "   http://150.158.17.205/zyAaronZhang/"
 echo "   http://150.158.17.205/zyAaronZhang/latest-mac.yml"
 echo "   http://150.158.17.205/zyAaronZhang/latest.yml"
-echo ""
-echo " 如需 GitHub Actions 每次发版自动 SSH 推送到本机，请复制下面整段私钥，"
-echo " 打开 https://github.com/1500385678/zyAaronZhang/settings/secrets/actions"
-echo " 新增名为 CLOUD_SSH_KEY 的 Secret 粘贴保存即可："
-echo "------------------------------------------------------------------------------"
-cat "${KEY_PATH}"
-echo "------------------------------------------------------------------------------"
+if [ -z "${DEPLOY_PUBKEY:-}" ] && [ -f "${KEY_PATH}" ]; then
+  echo ""
+  echo " 如需 GitHub Actions 每次发版自动 SSH 推送到本机，请复制下面整段私钥，"
+  echo " 打开 https://github.com/1500385678/zyAaronZhang/settings/secrets/actions"
+  echo " 新增名为 CLOUD_SSH_KEY 的 Secret 粘贴保存即可："
+  echo "------------------------------------------------------------------------------"
+  cat "${KEY_PATH}"
+  echo "------------------------------------------------------------------------------"
+fi
 echo "=============================================================================="
